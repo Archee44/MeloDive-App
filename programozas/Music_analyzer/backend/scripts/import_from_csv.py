@@ -24,6 +24,13 @@ def seed_if_empty() -> bool:
         print("Database already contains songs. Skipping seed.")
         return False
 
+    # 1. the committed catalog snapshot (the catalog of the thesis, ready-made embeddings, no downloads needed)
+    from backend.scripts.catalog_snapshot import SNAPSHOT_PATH, import_snapshot
+    if SNAPSHOT_PATH.exists():
+        print("Database is empty. Loading the catalog snapshot.")
+        import_snapshot(SNAPSHOT_PATH)
+        return True
+
     jamendo_data_dir = os.path.join(project_root, "data", "mtg_jamendo")
     if os.path.isdir(jamendo_data_dir) and os.path.exists(os.path.join(jamendo_data_dir, "autotagging.tsv")):
         print("Database is empty. Importing seed data from the MTG-Jamendo catalog.")

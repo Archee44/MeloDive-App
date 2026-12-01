@@ -28,7 +28,6 @@ import { useAuth } from "../context/AuthContext";
 
 // --- Mock adatok - a Playlistjeim/Kedvenceim/Ízlésprofil fülek egyelőre ezekkel
 // mennek, amíg a 2-3. fázis (playlist-import, rating) be nem köti a valódi adatot ---
-const MOCK_STATS = { uploads: 12, likes: 47, playlists: 3, analyzed: 59 };
 
 const API_BASE = "http://127.0.0.1:5000/api/music";
 
@@ -94,6 +93,8 @@ export default function Profile() {
   const [favorites, setFavorites] = useState({ liked: [], disliked: [] });
   const [favoritesLoading, setFavoritesLoading] = useState(false);
   const [taste, setTaste] = useState(null);
+  const [stats, setStats] = useState(null);
+  const [statsLoading, setStatsLoading] = useState(false);
   const [tasteLoading, setTasteLoading] = useState(false);
   const [recommendations, setRecommendations] = useState([]);
   const [recommendationsLoading, setRecommendationsLoading] = useState(false);
@@ -116,6 +117,16 @@ export default function Profile() {
       .then((res) => setFavorites(res.data))
       .catch(() => setFavorites({ liked: [], disliked: [] }))
       .finally(() => setFavoritesLoading(false));
+  };
+
+  const fetchStats = () => {
+    if (!authHeaders) return;
+    setStatsLoading(true);
+    axios
+      .get(`${API_BASE}/profile-stats`, { headers: authHeaders })
+      .then((res) => setStats(res.data))
+      .catch(() => setStats(null))
+      .finally(() => setStatsLoading(false));
   };
 
   const fetchTaste = () => {
@@ -147,6 +158,7 @@ export default function Profile() {
   };
 
   useEffect(() => {
+    if (active === "overview" && user) fetchStats();
     if (active === "favorites" && user) fetchFavorites();
     if (active === "taste" && user) fetchTaste();
     if (active === "foryou" && user) fetchRecommendations();
@@ -251,6 +263,10 @@ export default function Profile() {
     window.history.replaceState({}, "", cleanUrl.pathname + cleanUrl.search);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // one common list: the imported playlists first, then the YouTube playlists that are not imported yet
+  const importedExternalIds = new Set(myPlaylists.map((p) => p.external_id).filter(Boolean));
+  const importablePlaylists = ytPlaylists.filter((pl) => !importedExternalIds.has(pl.id));
 
   const handleImportPlaylist = async (pl) => {
     if (!authHeaders) return;
@@ -614,21 +630,28 @@ export default function Profile() {
         {/* Tartalom - saját háttérpanel, mint a bal oldali menünek, hogy a fejlécek és a
             szürke segédszövegek ne olvadjanak bele a világos háttérképbe */}
         <div style={{ flex: 1, minWidth: 0, ...panelStyle, padding: 16 }}>
-          {active === "overview" && (
+          {active === "overview" && (!user ? (
+            <EmptyCta
+              title="Jelentkezz be"
+              desc="Bejelentkezve itt látod a saját statisztikáidat."
+              ctaLabel="Bejelentkezés Google-lel"
+              onClick={login}
+            />
+          ) : (
             <Stack gap={16}>
               <SectionCard>
-                <Text fw={700} size="lg" style={{ marginBottom: 12 }}>Statisztikák</Text>
+                <Text fw={700} size="lg" style={{ marginBottom: 12 }}>
+                  Statisztikák {statsLoading && <Loader size="xs" style={{ marginLeft: 8 }} />}
+                </Text>
                 <Group gap={12} wrap="wrap">
-                  <StatTile value={MOCK_STATS.uploads} label="Saját feltöltés" />
-                  <StatTile value={MOCK_STATS.likes} label="Kedvelt szám" />
-                  <StatTile value={MOCK_STATS.playlists} label="Importált playlist" />
-                  <StatTile value={MOCK_STATS.analyzed} label="Elemzett szám" />
+                  <StatTile value={stats?.liked ?? "–"} label="Kedvelt dal" />
+                  <StatTile value={stats?.disliked ?? "–"} label="Elutasított dal" />
+                  <StatTile value={stats?.playlists ?? "–"} label="Importált playlist" />
+                  <StatTile value={stats ? `${stats.playlist_matched} / ${stats.playlist_items}` : "–"} label="Katalógushoz illesztett dal" />
                 </Group>
               </SectionCard>
-
-
             </Stack>
-          )}
+          ))}
 
           {active === "playlists" && (!user ? (
             <EmptyCta
@@ -648,10 +671,10 @@ export default function Profile() {
           ) : (
             <Stack gap={16}>
               <Text fw={700} size="lg">
-                Importált playlistjeid {myPlaylistsLoading && <Loader size="xs" style={{ marginLeft: 8 }} />}
+                Playlistjeid {(myPlaylistsLoading || ytPlaylistsLoading) && <Loader size="xs" style={{ marginLeft: 8 }} />}
               </Text>
-              {!myPlaylistsLoading && myPlaylists.length === 0 && (
-                <Text size="sm" style={{ color: textDim }}>Még nincs importált playlisted - válassz egyet alább.</Text>
+              {!myPlaylistsLoading && !ytPlaylistsLoading && myPlaylists.length === 0 && importablePlaylists.length === 0 && (
+                <Text size="sm" style={{ color: textDim }}>Nem találtunk playlistet a YouTube fiókodban.</Text>
               )}
               {myPlaylists.map((pl) => {
                 const meta = SOURCE_META[pl.source] || SOURCE_META.youtube;
@@ -756,10 +779,7 @@ export default function Profile() {
                 );
               })}
 
-              <Text fw={700} size="lg" style={{ marginTop: 8 }}>
-                YouTube playlistjeid {ytPlaylistsLoading && <Loader size="xs" style={{ marginLeft: 8 }} />}
-              </Text>
-              {ytPlaylists.map((pl) => (
+              {importablePlaylists.map((pl) => (
                 <SectionCard key={pl.id}>
                   <Group justify="space-between">
                     <Group gap={12}>

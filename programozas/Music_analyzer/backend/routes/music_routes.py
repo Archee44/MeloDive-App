@@ -412,35 +412,66 @@ def search_artist():
         if len(description_text) > 700:
             description_text = description_text[:700].rsplit(".", 1)[0] + "."
 
-        def spotify_get_artist_brief(artist_name):
-            token = get_spotify_token()
-            headers = {"Authorization": f"Bearer {token}"}
-            params = {"q": artist_name, "type": "artist", "limit": 1}
-            r = requests.get("https://api.spotify.com/v1/search", headers=headers, params=params, timeout=8)
-            r.raise_for_status()
-            items = r.json().get("artists", {}).get("items", [])
-            if not items:
-                return None
-            a = items[0]
-            return {
-                "spotify_id": a.get("id"),
-                "spotify_url": a.get("external_urls", {}).get("spotify"),
-                "genres": a.get("genres", []),
-                "popularity": a.get("popularity", 0),
-                "followers": a.get("followers", {}).get("total", 0),
-                "image": (a.get("images") or [{}])[0].get("url"),
-            }
-        sp = spotify_get_artist_brief(artist_data.get("name"))
+        # Spotify removed the artist popularity and follower counts (and often the genres) in Feb 2026,
+        # so the extra data comes from other public sources. Each lookup is optional and may fail on its own.
+        def spotify_artist_genres(artist_name):
+            try:
+                headers = {"Authorization": f"Bearer {get_spotify_token()}"}
+                params = {"q": artist_name, "type": "artist", "limit": 1}
+                r = requests.get("https://api.spotify.com/v1/search", headers=headers, params=params, timeout=8)
+                r.raise_for_status()
+                items = r.json().get("artists", {}).get("items", [])
+                return (items[0].get("genres") or []) if items else []
+            except Exception as e:
+                print("Spotify előadó-stílusok hiba:", e)
+                return []
+
+        def deezer_artist(artist_name):
+            try:
+                r = requests.get("https://api.deezer.com/search/artist", params={"q": artist_name, "limit": 1}, timeout=8)
+                r.raise_for_status()
+                items = r.json().get("data", [])
+                return items[0] if items else {}
+            except Exception as e:
+                print("Deezer előadó hiba:", e)
+                return {}
+
+        def deezer_genres(deezer_artist_id):
+            # an artist has no genre field on Deezer, the genres of the albums of the top tracks are used
+            if not deezer_artist_id:
+                return []
+            try:
+                r = requests.get(f"https://api.deezer.com/artist/{deezer_artist_id}/top", params={"limit": 8}, timeout=8)
+                r.raise_for_status()
+                album_ids = []
+                for tr in r.json().get("data", []):
+                    aid = (tr.get("album") or {}).get("id")
+                    if aid and aid not in album_ids:
+                        album_ids.append(aid)
+                counts = {}
+                for aid in album_ids[:4]:
+                    ar = requests.get(f"https://api.deezer.com/album/{aid}", timeout=8)
+                    ar.raise_for_status()
+                    for g in (ar.json().get("genres") or {}).get("data", []):
+                        counts[g["name"]] = counts.get(g["name"], 0) + 1
+                return [name for name, _ in sorted(counts.items(), key=lambda kv: -kv[1])][:5]
+            except Exception as e:
+                print("Deezer stílus hiba:", e)
+                return []
+
+        name_for_lookup = artist_data.get("name")
+        dz = deezer_artist(name_for_lookup)
+        genres = spotify_artist_genres(name_for_lookup) or deezer_genres(dz.get("id"))
 
         return jsonify({
             "name": artist_data.get("name"),
             "alternate_names": artist_data.get("alternate_names", []),
             "image": artist_data.get("image_url"),
             "description": description_text,
-            "genres": sp.get("genres", []),
-            "spotify_popularity": sp.get("popularity"),
-            "spotify_followers": sp.get("followers"),
-            "images": sp.get("images", []),
+            "genres": genres,
+            "deezer_fans": dz.get("nb_fan"),
+            "deezer_albums": dz.get("nb_album"),
+            "genius_followers": artist_data.get("followers_count"),
             "top_songs": [
                 {
                     "id": s.get("id"),
@@ -537,10 +568,13 @@ def discover_music():
     q = " ".join(q_parts)
     print("Discover query:", q)
 
-    LIMIT = 50
-    MAX_PAGES = 2
+    # Since Spotify's Feb 2026 Dev Mode changes the search limit is at most 10 per request.
+    LIMIT = 10
+    MAX_PAGES = 5
+    WANTED = 20
     offset = 0
     filtered_tracks = []
+    tracks = []
 
     requested_mood = (mood or "any").lower()
 
@@ -553,7 +587,6 @@ def discover_music():
                 "offset": offset,
             })
         except Exception as e:
-            progress_state["total"] += len(tracks)
             print("Discover Spotify search error:", e)
             return jsonify({"error": "Spotify search hiba történt"}), 500
 
@@ -571,13 +604,15 @@ def discover_music():
                 progress_state["current"] += 1
                 continue
 
-            pop = t.get("popularity") or 0
-            if min_pop is not None and pop < min_pop:
-                progress_state["current"] += 1
-                continue
-            if max_pop is not None and pop > max_pop:
-                progress_state["current"] += 1
-                continue
+            # the popularity field was removed from the Spotify API, filter only if it is still present
+            pop = t.get("popularity")
+            if pop is not None:
+                if min_pop is not None and pop < min_pop:
+                    progress_state["current"] += 1
+                    continue
+                if max_pop is not None and pop > max_pop:
+                    progress_state["current"] += 1
+                    continue
 
             is_explicit = bool(t.get("explicit"))
             if explicit_mode == "clean" and is_explicit:
@@ -609,8 +644,8 @@ def discover_music():
             page_filtered.append(t)
             progress_state["current"] += 1
 
-        if page_filtered:
-            filtered_tracks = page_filtered
+        filtered_tracks.extend(page_filtered)
+        if len(filtered_tracks) >= WANTED:
             break
         offset += LIMIT
     if not filtered_tracks:
@@ -846,49 +881,71 @@ def recommend_external():
         "source": "database",
     })
 
+def _genius_chart(requests):
+    url = "https://genius.com/api/songs/chart?time_period=day&chart_genre=all&per_page=50"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                      "AppleWebKit/537.36 (KHTML, like Gecko) "
+                      "Chrome/118.0.5993.88 Safari/537.36",
+        "Accept": "application/json",
+    }
+    res = requests.get(url, headers=headers, timeout=10)
+    res.raise_for_status()
+    chart_items = res.json().get("response", {}).get("chart_items", [])
+    if not chart_items:
+        raise ValueError("A Genius toplista üres")
+    return [
+        {
+            "rank": i,
+            "title": item["item"]["title"],
+            "artist": item["item"]["primary_artist"]["name"],
+            "url": item["item"]["url"],
+            "image": item["item"]["song_art_image_thumbnail_url"],
+        }
+        for i, item in enumerate(chart_items, start=1)
+    ]
+
+
+def _deezer_chart(requests):
+    # Deezer's chart endpoint is a public API, it needs no key
+    res = requests.get("https://api.deezer.com/chart/0/tracks", params={"limit": 50}, timeout=10)
+    res.raise_for_status()
+    tracks = res.json().get("data", [])
+    if not tracks:
+        raise ValueError("A Deezer toplista üres")
+    return [
+        {
+            "rank": i,
+            "title": t["title"],
+            "artist": (t.get("artist") or {}).get("name", ""),
+            "url": t.get("link"),
+            "image": (t.get("album") or {}).get("cover_medium"),
+        }
+        for i, t in enumerate(tracks, start=1)
+    ]
+
+
 @music_bp.route("/genius-top", methods=["GET"])
 def genius_top_songs():
     import requests
     from datetime import datetime
 
-    try:
-        url = "https://genius.com/api/songs/chart?time_period=day&chart_genre=all&per_page=50"
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                          "AppleWebKit/537.36 (KHTML, like Gecko) "
-                          "Chrome/118.0.5993.88 Safari/537.36",
-            "Accept": "application/json",
-        }
-
-        res = requests.get(url, headers=headers, timeout=10)
-        res.raise_for_status()
-
-        data = res.json()
-        chart_items = data.get("response", {}).get("chart_items", [])
-
-        if not chart_items:
-            return jsonify({"error": "Nem találtam toplistát a Genius API-n"}), 404
-
-        top_tracks = []
-        for i, item in enumerate(chart_items, start=1):
-            song = item["item"]
-            top_tracks.append({
-                "rank": i,
-                "title": song["title"],
-                "artist": song["primary_artist"]["name"],
-                "url": song["url"],
-                "image": song["song_art_image_thumbnail_url"]
+    errors = []
+    for source, fetch in (("genius", _genius_chart), ("deezer", _deezer_chart)):
+        try:
+            top_tracks = fetch(requests)
+            return jsonify({
+                "date": datetime.today().strftime("%Y-%m-%d"),
+                "source": source,
+                "top_tracks": top_tracks,
             })
+        except Exception as e:
+            print(f"Toplista hiba ({source}):", e)
+            errors.append(f"{source}: {e}")
 
-        return jsonify({
-            "date": datetime.today().strftime("%Y-%m-%d"),
-            "top_tracks": top_tracks
-        })
+    return jsonify({"error": "A toplista nem érhető el", "details": errors}), 502
 
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return jsonify({"error": str(e)}), 500
+
 @music_bp.route("/reccobeats-features", methods=["GET"])
 def reccobeats_features():
     ids_param = request.args.get("ids")
@@ -948,6 +1005,28 @@ def favorites():
 def taste_summary():
     db: Session = g.db
     return jsonify(rating_service.get_taste_summary(g.current_user.id, db))
+
+
+@music_bp.route("/profile-stats", methods=["GET"])
+@require_auth
+def profile_stats():
+    from backend.models.user import UserInteraction, InteractionTypeEnum
+    db: Session = g.db
+    uid = g.current_user.id
+
+    def rated(kind):
+        return db.query(UserInteraction).filter(
+            UserInteraction.user_id == uid, UserInteraction.interaction_type == kind
+        ).count()
+
+    items = db.query(PlaylistSong).join(Playlist, Playlist.id == PlaylistSong.playlist_id).filter(Playlist.user_id == uid)
+    return jsonify({
+        "liked": rated(InteractionTypeEnum.like),
+        "disliked": rated(InteractionTypeEnum.dislike),
+        "playlists": db.query(Playlist).filter(Playlist.user_id == uid).count(),
+        "playlist_items": items.count(),
+        "playlist_matched": items.filter(PlaylistSong.song_id.isnot(None)).count(),
+    })
 
 
 @music_bp.route("/recommend-for-me", methods=["GET"])
@@ -1089,6 +1168,7 @@ def list_playlists():
                 "id": pl.id,
                 "name": pl.name,
                 "source": pl.source.value,
+                "external_id": pl.external_id,
                 "item_count": count,
             }
             for pl, count in rows

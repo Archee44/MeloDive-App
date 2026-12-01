@@ -491,8 +491,9 @@ export default function Search() {
                 <div style={{ display: "flex", justifyContent: "center" }}>
                   <div style={{ maxWidth: 800, width: "100%", overflowX: "auto", background: dark ? "rgba(72, 61, 139, 0.3)" : "rgba(255, 217, 102, 0.3)", border: dark ? "3px solid #483d8b" : "3px solid #FFD966", borderRadius: 14 }}>
                     {line("Stílusok:",<span>{artist.genres && artist.genres.length > 0 ? artist.genres.join(", ") : "Ismeretlen"}</span>)}
-                    {line("Népszerűségi értékelése(0-100):",<span>{artist.spotify_popularity || "Ismeretlen"}</span>)}
-                    {line("Követők száma:",<span>{artist.spotify_followers.toLocaleString("hu-HU") || "Ismeretlen"}</span>)}
+                    {line("Rajongók száma:",<span>{artist.deezer_fans != null ? artist.deezer_fans.toLocaleString("hu-HU") : "Ismeretlen"}</span>)}
+                    {line("Albumok száma:",<span>{artist.deezer_albums != null ? artist.deezer_albums.toLocaleString("hu-HU") : "Ismeretlen"}</span>)}
+                    {line("Követők száma:",<span>{artist.genius_followers != null ? artist.genius_followers.toLocaleString("hu-HU") : "Ismeretlen"}</span>)}
                   </div>
                 </div>
               </div>
@@ -509,7 +510,7 @@ export default function Search() {
                           <th style={{ textAlign: "left", padding: "12px 4px 12px 58px", fontWeight: 700 }}></th>
                           <th style={{ textAlign: "center", padding: "12px 4px 12px", fontWeight: 700 }}>Cím</th>
                           <th style={{ textAlign: "center", padding: "12px 4px", fontWeight: 700 }}>Megjelenés</th>
-                          <th style={{ textAlign: "center", padding: "12px 4px", fontWeight: 700 }}>Megtekintések<br></br>(Genius)</th>
+                          <th style={{ textAlign: "center", padding: "12px 4px", fontWeight: 700 }}>Megtekintések<br></br></th>
                           <th style={{ textAlign: "center", padding: "12px 12px 12px 4px", fontWeight: 700 }}>Lejátszás</th>
                         </tr>
                       </thead>
